@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+
 import { ja } from "@/lib/i18n/translations/ja";
 
 const { publications, presentations } = ja.research;
@@ -96,43 +96,189 @@ async function classify(text: string) {
   }
 }
 
+async function compose(list: Topic[]) {
+  const model = (window as Window & { LanguageModel?: Model }).LanguageModel;
+  const options = {
+    expectedInputs: [{ type: "text", languages: ["ja"] }],
+    expectedOutputs: [{ type: "text", languages: ["ja"] }],
+  };
+  if (!model || (await model.availability(options)) !== "available") return "";
+  const session = await model.create(options);
+  try {
+    const question = (
+      await session.prompt(
+        "次の研究テーマを結びつけ、読者が自分の地域に置き換えて考えられる日本語の問いを一文だけ、60字以内で書いてください。著者の見解や結果を推測せず、末尾を？にしてください。" +
+          list.map((k) => studies[k].work.title).join("、"),
+      )
+    ).trim();
+    return /^[^。！？<>\n]{6,80}？$/u.test(question) ? question : "";
+  } finally {
+    session.destroy();
+  }
+}
+const preference = "ukyo.research.v1";
+const lifetime = 30 * 86400000;
+function storeChoice(allowed: boolean, topics: Topic[]) {
+  try {
+    localStorage.setItem(
+      preference,
+      JSON.stringify({
+        allowed,
+        topics: allowed ? topics : [],
+        until: Date.now() + lifetime,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function historyTitles(text: string) {
+  const data = JSON.parse(text);
+  const rows = Array.isArray(data) ? data : data?.["Browser History"];
+  if (!Array.isArray(rows)) throw Error();
+  return [
+    ...new Set<string>(
+      rows
+        .filter(
+          (row) =>
+            typeof row?.title === "string" &&
+            /^https?:\/\//i.test(row.url) &&
+            !/^https?:\/\/(www\.)?ukyonagata\.jp(\/|$)/i.test(row.url),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.time_usec ?? b.lastVisitTime ?? 0) -
+            Number(a.time_usec ?? a.lastVisitTime ?? 0),
+        )
+        .slice(0, 200)
+        .map((row) => String(row.title).trim().slice(0, 150))
+        .filter(Boolean),
+    ),
+  ];
+}
+
 export default function ResearchGuide() {
   const [order, setOrder] = useState<Topic[]>(["maas"]);
   const [reason, setReason] = useState("おすすめの研究");
   const [busy, setBusy] = useState(false);
   const [titles, setTitles] = useState("");
-  useEffect(() => {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [saved, setSaved] = useState(true);
+  const [prompt, setPrompt] = useState("");
+  const epoch = useRef(0);
+  function apply(previous: Topic[]) {
     const topic = new URLSearchParams(location.search).get("topic") || "";
     const ref = referringTopic();
-    if (isTopic(topic)) {
-      setOrder([topic]);
-      setReason("リンクで指定されたテーマから");
-    } else if (ref) {
-      setOrder([ref]);
-      setReason("リンク元のサイトに関連する研究");
+    const first = isTopic(topic) ? topic : ref;
+    const list = [...new Set([...(first ? [first] : []), ...previous])];
+    if (list.length) setOrder(list);
+    setReason(
+      first
+        ? isTopic(topic)
+          ? "リンクのテーマから"
+          : "リンク元に関連する研究"
+        : previous.length
+          ? "前回の関心から"
+          : "おすすめの研究（リンク元のテーマは不明です）",
+    );
+    return list;
+  }
+  useEffect(() => {
+    try {
+      const pref = JSON.parse(localStorage.getItem(preference) || "null");
+      if (!pref) return;
+      if (!(pref.until > Date.now())) {
+        localStorage.removeItem(preference);
+        return;
+      }
+      if (pref.allowed === true && Array.isArray(pref.topics)) {
+        setAllowed(true);
+        apply(pref.topics.filter(isTopic));
+      } else if (pref.allowed === false) setAllowed(false);
+    } catch {
+      setSaved(false);
     }
   }, []);
-  async function generate() {
+  function decide(value: boolean) {
+    epoch.current++;
+    setBusy(false);
+    setTitles("");
+    setPrompt("");
+    setAllowed(value);
+    if (!value) {
+      setOrder(["maas"]);
+      setReason("標準表示");
+    }
+    setSaved(storeChoice(value, value ? apply([]) : []));
+  }
+  function choose(list: Topic[], why: string) {
+    setOrder(list);
+    setReason(why);
+    setPrompt("");
+    if (allowed) setSaved(storeChoice(true, list));
+  }
+  async function generate(file?: File) {
+    const task = ++epoch.current;
     setBusy(true);
-    const local = keys.filter((k) => studies[k].match.test(titles));
     try {
-      const predicted = await Promise.race([
-        classify(titles).catch(() => []),
-        new Promise<Topic[]>((resolve) => setTimeout(() => resolve([]), 6000)),
-      ]);
-      const selected = [...new Set([...predicted, ...local])];
-      if (selected.length) setOrder(selected);
-      setReason(
-        predicted.length
-          ? "端末内AIが記事名から選びました"
-          : local.length
-            ? "記事名のキーワードから選びました"
-            : "一致する研究がありません。テーマを選び直せます",
+      if (file && file.size > 20 * 1024 * 1024) throw Error();
+      const input = file
+        ? historyTitles(await file.text())
+        : titles.split("\n");
+      if (task !== epoch.current) return;
+      const ranked = keys
+        .map((k) => ({
+          k,
+          count: input.filter((line) => studies[k].match.test(line)).length,
+        }))
+        .filter((x) => x.count)
+        .sort((a, b) => b.count - a.count)
+        .map((x) => x.k);
+      const predicted = input.length
+        ? await Promise.race([
+            classify(input.join("\n").slice(0, 1800)).catch(() => []),
+            new Promise<Topic[]>((resolve) =>
+              setTimeout(() => resolve([]), 6000),
+            ),
+          ])
+        : [];
+      if (task !== epoch.current) return;
+      const list = [...new Set([...predicted, ...ranked])].slice(0, 3);
+      if (!list.length) {
+        setReason(
+          "関連するテーマを特定できませんでした。現在の紹介を維持しています。",
+        );
+        return;
+      }
+      choose(
+        list,
+        (file ? "閲覧履歴のタイトル" : "入力した記事名") +
+          (predicted.length ? "から端末内AIで選択" : "からキーワードで選択"),
       );
+      setTitles("");
+    } catch {
+      if (task === epoch.current)
+        setReason(
+          "読み込めませんでした。20MB以内のChrome履歴JSONを選んでください。",
+        );
     } finally {
-      setBusy(false);
+      if (task === epoch.current) setBusy(false);
     }
   }
+  useEffect(() => {
+    if (!allowed) return;
+    let active = true;
+    compose(order)
+      .then((q) => {
+        if (active) setPrompt(q);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [allowed, order]);
   const current = studies[order[0]];
   return (
     <section
@@ -140,6 +286,77 @@ export default function ResearchGuide() {
       className="theme-card text-left mt-6 p-4 sm:p-7"
     >
       <p className="theme-subtitle font-semibold text-sm">研究をたどる</p>
+      <div className="border rounded-xl p-4 my-3 text-sm leading-relaxed">
+        <h3 className="font-bold text-base">
+          あなたの関心に合わせて、永田右京の研究を紹介
+        </h3>
+        {allowed !== true ? (
+          <>
+            <p className="my-2">
+              同意すると、利用可能な端末内AIで研究に関連する問いを生成します。リンク元のドメインやリンクのテーマ、前回の関心を使って紹介を組み替えます。選択の記録はこのブラウザに30日間保存します。拒否時は設定のみ保存し、いつでも変更できます。ほかのサイトの履歴は自動取得しません。
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                className="border rounded-lg px-3 py-2 cursor-pointer"
+                onClick={() => decide(true)}
+              >
+                同意して紹介を変える
+              </button>
+              {allowed === null ? (
+                <button
+                  className="border rounded-lg px-3 py-2 cursor-pointer"
+                  onClick={() => decide(false)}
+                >
+                  同意せずに見る
+                </button>
+              ) : (
+                <span>個別表示はオフです</span>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <p>
+              個別表示はオンです。設定と研究テーマのみ、このブラウザに30日間保存します。
+            </p>
+            <button
+              className="underline cursor-pointer"
+              onClick={() => decide(false)}
+            >
+              同意を撤回し、保存テーマを削除
+            </button>
+            <details className="mt-3">
+              <summary className="cursor-pointer font-semibold">
+                ほかのサイトで読んだ記事を反映する
+              </summary>
+              <p>
+                Google Takeout の Chrome
+                閲覧履歴（History.json、20MB以内）を選ぶと、直近最大200件の外部ページの題名を端末内で照合します。ファイル・URL・題名は外部送信も保存もしません。端末内AIが利用できない場合はキーワードで選びます。
+              </p>
+              <label>
+                履歴を選んで分析する
+                <input
+                  className="block w-full my-2"
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) generate(file);
+                  }}
+                />
+              </label>
+            </details>
+          </>
+        )}
+        {!saved && (
+          <p role="alert">
+            設定の保存に失敗しました。ブラウザのサイトデータ設定をご確認ください。
+          </p>
+        )}
+      </div>
+
       <div className="flex flex-wrap gap-2 my-3">
         {[...order, ...keys.filter((k) => !order.includes(k))].map((k) => (
           <button
@@ -149,8 +366,10 @@ export default function ResearchGuide() {
             aria-pressed={order[0] === k}
             className="rounded-xl border border-current px-3 py-2 text-sm cursor-pointer aria-pressed:bg-emerald-800 aria-pressed:text-white"
             onClick={() => {
-              setOrder([k, ...order.filter((id) => id !== k)]);
-              setReason("選択したテーマから");
+              choose(
+                [k, ...order.filter((id) => id !== k)],
+                "選択したテーマから",
+              );
             }}
           >
             {studies[k].name}
@@ -177,10 +396,15 @@ export default function ResearchGuide() {
           </div>
         ))}
       </div>
-      {order.includes("bus") && (
-        <Link className="underline" href="/explore?topic=bus">
-          バスの便数と収支を試算する →
-        </Link>
+      {prompt && (
+        <p className="my-3">
+          <b>端末内AIが作った問い</b>　{prompt}
+        </p>
+      )}
+      {order.length > 1 && (
+        <p className="text-sm mt-2">
+          テーマを選ぶと、それぞれの研究の背景を読めます。
+        </p>
       )}
       <details className="mt-4">
         <summary className="cursor-pointer font-semibold">
@@ -205,7 +429,7 @@ export default function ResearchGuide() {
             />
           </label>
           <p className="text-sm my-2">
-            入力は端末内で処理し、送信・保存しません。端末内AIが使えない場合はキーワードで選びます。
+            記事名は端末内で処理し、送信・保存しません。端末内AIが使えない場合はキーワードで選びます。
           </p>
           <button
             type="submit"
