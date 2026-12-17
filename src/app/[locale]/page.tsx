@@ -120,6 +120,7 @@ export default async function Home({ params }: PageParams) {
             {t.hero.description}
           </p>
           <div className="mt-6 sm:mt-8 flex flex-col sm:flex-row justify-center gap-3 sm:gap-4">
+            {locale === "ja" && <a href="/explore" className="theme-btn-primary inline-block">関心から探す →</a>}
             <a href="#projects" className="theme-btn-primary inline-block">
               {t.hero.viewProjects}
             </a>
