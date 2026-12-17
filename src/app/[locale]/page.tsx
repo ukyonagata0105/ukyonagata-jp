@@ -1,4 +1,4 @@
-import Link from "next/link";
+import ResearchGuide from "@/components/ResearchGuide";
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { MobileNav } from '@/components/MobileNav';
@@ -114,6 +114,7 @@ export default async function Home({ params }: PageParams) {
           <h2 className="text-fluid-5xl font-bold text-forest-dark mb-2">
             {t.hero.name}
           </h2>
+          {locale === "ja" && <div className="mb-6"><ResearchGuide /></div>}
           <h3 className="text-fluid-3xl theme-subtitle mb-4 sm:mb-6">
             {t.hero.subtitle}
           </h3>
@@ -121,7 +122,6 @@ export default async function Home({ params }: PageParams) {
             {t.hero.description}
           </p>
           <div className="mt-6 sm:mt-8 flex flex-col sm:flex-row justify-center gap-3 sm:gap-4">
-            {locale === "ja" && <Link href="/explore" className="theme-btn-primary inline-block">関心から探す →</Link>}
             <a href="#projects" className="theme-btn-primary inline-block">
               {t.hero.viewProjects}
             </a>

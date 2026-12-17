@@ -154,6 +154,10 @@ export default function Explore() {
       setRemember(true);
       setNote("前回のテーマを表示しています");
     }
+    if (new URLSearchParams(location.search).get("topic") === "bus") {
+      setIds(["budget","transport"]);
+      setNote("地域交通の研究から試算する");
+    }
   }, []);
   async function show(question: string) {
     if (busy || !question.trim()) return;
