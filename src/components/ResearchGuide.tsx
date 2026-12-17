@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { localQuestion } from "./localQuestion";
 import { ja } from "@/lib/i18n/translations/ja";
 
 const { publications, presentations } = ja.research;
@@ -168,6 +169,103 @@ export default function ResearchGuide() {
   const [saved, setSaved] = useState(true);
   const [prompt, setPrompt] = useState("");
   const epoch = useRef(0);
+  const [historyOn, setHistoryOn] = useState(false);
+  const [historyStatus, setHistoryStatus] = useState("");
+  const [native, setNative] = useState(false);
+  const [partner, setPartner] = useState("");
+  const partnerMap: Partial<Record<Topic, string>> = {
+    bus: process.env.NEXT_PUBLIC_PERMUTIVE_BUS,
+    maas: process.env.NEXT_PUBLIC_PERMUTIVE_MAAS,
+    ai: process.env.NEXT_PUBLIC_PERMUTIVE_AI,
+    policy: process.env.NEXT_PUBLIC_PERMUTIVE_POLICY,
+  };
+  function usePartner() {
+    try {
+      const cohorts = JSON.parse(localStorage.getItem("_psegs") || "[]");
+      const list = keys.filter(
+        (k) =>
+          partnerMap[k] &&
+          Array.isArray(cohorts) &&
+          cohorts.some((id) => String(id) === partnerMap[k]),
+      );
+      if (list.length) {
+        choose(list, "Permutiveの関心テーマから");
+        setPartner("テーマを反映しました");
+      } else setPartner("一致する提供データはありません");
+    } catch {
+      setPartner("提供データを読み込めませんでした");
+    }
+  }
+  function changeHistory(on: boolean) {
+    try {
+      if (on) {
+        const pref = JSON.parse(localStorage.getItem(preference) || "null");
+        if (!pref?.allowed || pref.until <= Date.now()) throw Error();
+        localStorage.setItem("ukyo.history.until", String(pref.until));
+      } else {
+        localStorage.removeItem("ukyo.history.until");
+        window.dispatchEvent(new Event("ukyo:request"));
+      }
+      setHistoryOn(on);
+      setHistoryStatus(
+        on
+          ? "拡張機能の応答待ちです。未導入の場合は下の手順をご確認ください。"
+          : "",
+      );
+      if (!on) {
+        setOrder(["maas"]);
+        setReason("標準表示");
+        setPrompt("");
+      }
+    } catch {
+      setSaved(false);
+    }
+  }
+  useEffect(() => {
+    if (!allowed) {
+      setHistoryOn(false);
+      return;
+    }
+    try {
+      const pref = JSON.parse(localStorage.getItem(preference) || "null");
+      if (
+        pref?.allowed &&
+        pref.until > Date.now() &&
+        localStorage.getItem("ukyo.history.until") === String(pref.until)
+      )
+        setHistoryOn(true);
+    } catch {}
+  }, [allowed]);
+  useEffect(() => {
+    const request = () => window.dispatchEvent(new Event("ukyo:request"));
+    if (!allowed || !historyOn) {
+      return;
+    }
+    setHistoryStatus("拡張機能の応答待ちです。");
+    const receive = (e: Event) => {
+      const data = (e as CustomEvent).detail;
+      if (!Array.isArray(data)) {
+        setHistoryStatus("拡張機能の履歴権限をご確認ください。");
+        return;
+      }
+      const list = [...new Set<Topic>(data.filter(isTopic))].slice(0, 2);
+      if (!list.length) {
+        setHistoryStatus("該当するテーマがありませんでした。");
+        return;
+      }
+      setOrder(list);
+      setReason("直近7日間の閲覧タイトルから");
+      setHistoryStatus("拡張機能で研究を選びました。");
+      setPrompt("");
+    };
+    window.addEventListener("ukyo:topics", receive);
+    window.addEventListener("ukyo:ready", request);
+    request();
+    return () => {
+      window.removeEventListener("ukyo:topics", receive);
+      window.removeEventListener("ukyo:ready", request);
+    };
+  }, [allowed, historyOn]);
   function apply(previous: Topic[]) {
     const topic = new URLSearchParams(location.search).get("topic") || "";
     const ref = referringTopic();
@@ -208,6 +306,8 @@ export default function ResearchGuide() {
     setPrompt("");
     setAllowed(value);
     if (!value) {
+      changeHistory(false);
+      setPartner("");
       setOrder(["maas"]);
       setReason("標準表示");
     }
@@ -217,7 +317,7 @@ export default function ResearchGuide() {
     setOrder(list);
     setReason(why);
     setPrompt("");
-    if (allowed) setSaved(storeChoice(true, list));
+    if (allowed && !historyOn) setSaved(storeChoice(true, list));
   }
   async function generate(file?: File) {
     const task = ++epoch.current;
@@ -270,9 +370,14 @@ export default function ResearchGuide() {
   useEffect(() => {
     if (!allowed) return;
     let active = true;
+    setNative(false);
+    setPrompt(localQuestion(order));
     compose(order)
       .then((q) => {
-        if (active) setPrompt(q);
+        if (active && q) {
+          setNative(true);
+          setPrompt(q);
+        }
       })
       .catch(() => {});
     return () => {
@@ -293,7 +398,7 @@ export default function ResearchGuide() {
         {allowed !== true ? (
           <>
             <p className="my-2">
-              同意すると、利用可能な端末内AIで研究に関連する問いを生成します。リンク元のドメインやリンクのテーマ、前回の関心を使って紹介を組み替えます。選択の記録はこのブラウザに30日間保存します。拒否時は設定のみ保存し、いつでも変更できます。ほかのサイトの履歴は自動取得しません。
+              同意すると、端末内の言語モデルで研究に関連する問いを生成します。リンク元のドメインやリンクのテーマ、前回の関心を使って紹介を組み替えます。選択の記録はこのブラウザに30日間保存します。拒否時は設定のみ保存し、いつでも変更できます。履歴の自動反映には別途許可が必要です。
             </p>
             <div className="flex flex-wrap gap-3">
               <button
@@ -325,6 +430,40 @@ export default function ResearchGuide() {
             >
               同意を撤回し、保存テーマを削除
             </button>
+            <div className="my-3 border-t pt-3">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={historyOn}
+                  onChange={(e) => changeHistory(e.target.checked)}
+                />{" "}
+                Chrome拡張で直近7日間の閲覧傾向を自動反映する
+              </label>
+              <p>
+                別途、拡張機能で履歴の許可が必要です。外部ページの題名を最大200件まで端末内で分類し、上位2テーマだけをこのページに渡します。
+              </p>
+              <p role="status">{historyStatus}</p>
+              <details>
+                <summary className="cursor-pointer underline">
+                  パソコン版Chromeでの設定方法
+                </summary>
+                <p>
+                  <a className="underline" href="/research-guide.zip" download>
+                    拡張機能の試用版（ZIP）
+                  </a>
+                  を展開し、chrome://extensions
+                  でデベロッパーモードをオンにし「パッケージ化されていない拡張機能を読み込む」から展開先を選びます。拡張のアイコンで履歴へのアクセスを許可し、このページを再読み込みしてください。権限の解除もアイコンから行えます。
+                </p>
+              </details>
+            </div>
+            {Object.values(partnerMap).some(Boolean) && (
+              <div>
+                <button className="underline" onClick={usePartner}>
+                  Permutiveの提供済み関心分類を今回の研究選択に使う
+                </button>
+                <p>{partner}</p>
+              </div>
+            )}
             <details className="mt-3">
               <summary className="cursor-pointer font-semibold">
                 ほかのサイトで読んだ記事を反映する
@@ -398,7 +537,12 @@ export default function ResearchGuide() {
       </div>
       {prompt && (
         <p className="my-3">
-          <b>端末内AIが作った問い</b>　{prompt}
+          <b>
+            {native
+              ? "ブラウザ内AIの問い"
+              : "端末内の小型AIが文節から作った問い"}
+          </b>
+          　{prompt}
         </p>
       )}
       {order.length > 1 && (
