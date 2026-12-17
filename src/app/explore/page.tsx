@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ja } from "@/lib/i18n/translations/ja";
 import "./style.css";
@@ -80,7 +81,7 @@ const cards = {
           {p.journal}
         </p>
       ))}
-      <a href="/ja#research">研究一覧へ →</a>
+      <Link href="/ja#research">研究一覧へ →</Link>
     </>
   ),
   ai: (
@@ -89,7 +90,7 @@ const cards = {
       <p>{r.aiPolicy.description}</p>
       <b>{r.presentations.presentation2.title}</b>
       <p>{r.presentations.presentation2.subtitle}</p>
-      <a href="/ja#research">発表一覧へ →</a>
+      <Link href="/ja#research">発表一覧へ →</Link>
     </>
   ),
   projects: (
@@ -102,13 +103,13 @@ const cards = {
           {p.description}
         </p>
       ))}
-      <a href="/ja#projects">プロジェクトへ →</a>
+      <Link href="/ja#projects">プロジェクトへ →</Link>
     </>
   ),
   contact: (
     <>
       <h2>永田右京に相談する</h2>
-      <a href="/ja#contact">お問い合わせ先へ →</a>
+      <Link href="/ja#contact">お問い合わせ先へ →</Link>
     </>
   ),
 };
@@ -189,7 +190,7 @@ export default function Explore() {
   }
   return (
     <main className="explore">
-      <a href="/ja">← 永田右京</a>
+      <Link href="/ja">← 永田右京</Link>
       <header>
         <small>UKYO NAGATA　/　EXPLORE</small>
         <h1>何に関心がありますか？</h1>
